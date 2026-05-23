@@ -7,28 +7,23 @@ use App\Models\Billing;
 use App\Models\BillingRule;
 use App\Models\Enrollment;
 use App\Models\Payment;
-use App\Services\BillingWorkflowService;
 use App\Services\AuditLogService;
+use App\Services\BillingWorkflowService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 
 class BillingController extends Controller
 {
     public function __construct(
         private readonly BillingWorkflowService $billingWorkflowService,
         private readonly AuditLogService $auditLogService,
-    ) {
-    }
+    ) {}
 
     public function createRule(Request $request): JsonResponse
     {
         $payload = $request->validate([
-            'semester_id' => ['required', 'integer', 'exists:semesters,id'],
             'charge_type' => ['required', 'in:tuition,misc_fee,lab_fee,penalty,other'],
-            'scope_type' => ['required', 'in:program,department,section,student,all'],
-            'scope_id' => ['nullable', 'integer', 'min:1'],
+            'billing_category_id' => ['nullable', 'integer', 'exists:billing_categories,id'],
             'description' => ['required', 'string', 'max:255'],
             'amount' => ['required', 'numeric', 'min:0.01'],
             'is_required' => ['nullable', 'boolean'],
@@ -36,27 +31,19 @@ class BillingController extends Controller
         ]);
 
         $schoolId = (int) $request->attributes->get('active_school_id');
-        $semesterBelongsToSchool = DB::table('semesters')
-            ->where('school_id', $schoolId)
-            ->where('id', (int) $payload['semester_id'])
-            ->exists();
-        if (! $semesterBelongsToSchool) {
-            throw ValidationException::withMessages([
-                'semester_id' => 'Selected semester does not belong to the active school.',
-            ]);
-        }
-
-        $scopeColumns = $this->resolveScopeColumns(
-            schoolId: $schoolId,
-            scopeType: (string) $payload['scope_type'],
-            scopeId: isset($payload['scope_id']) ? (int) $payload['scope_id'] : null,
-        );
 
         $rule = BillingRule::query()->create([
             'school_id' => $schoolId,
-            'semester_id' => (int) $payload['semester_id'],
+            'semester_id' => null,
             'charge_type' => $payload['charge_type'],
-            ...$scopeColumns,
+            'billing_category_id' => isset($payload['billing_category_id']) ? (int) $payload['billing_category_id'] : null,
+            'applicant_type_scope' => 'all',
+            'billing_frequency' => 'yearly',
+            'program_id' => null,
+            'department_id' => null,
+            'section_id' => null,
+            'scope_student_user_id' => null,
+            'year_level' => null,
             'description' => $payload['description'],
             'amount' => $payload['amount'],
             'is_required' => $payload['is_required'] ?? true,
@@ -130,17 +117,28 @@ class BillingController extends Controller
         $payload = $request->validate([
             'approved' => ['required', 'boolean'],
             'remarks' => ['nullable', 'string', 'max:255'],
+            'official_receipt_no' => ['nullable', 'string', 'max:32', 'regex:/^[A-Za-z0-9\-]+$/'],
         ]);
 
         if ((int) $payment->school_id !== (int) $request->attributes->get('active_school_id')) {
             return response()->json(['message' => 'Payment does not belong to active tenant.'], 404);
         }
 
+        $approved = (bool) $payload['approved'];
+        if ($approved && blank($payload['official_receipt_no'] ?? null)) {
+            return response()->json([
+                'message' => 'Official receipt (OR) number is required when approving.',
+                'errors' => ['official_receipt_no' => ['Official receipt (OR) number is required when approving.']],
+            ], 422);
+        }
+
         $updated = $this->billingWorkflowService->verifyPayment(
             payment: $payment,
             financeUserId: (int) $request->attributes->get('actor_user_id'),
-            approved: (bool) $payload['approved'],
+            approved: $approved,
             remarks: $payload['remarks'] ?? null,
+            officialReceiptNo: $approved ? (string) $payload['official_receipt_no'] : null,
+            allowAutoGenerateOfficialReceipt: false,
         );
 
         return response()->json([
@@ -184,65 +182,5 @@ class BillingController extends Controller
         return response()->json([
             'data' => $rows,
         ]);
-    }
-
-    /**
-     * @return array{program_id:?int,department_id:?int,section_id:?int,scope_student_user_id:?int}
-     */
-    private function resolveScopeColumns(int $schoolId, string $scopeType, ?int $scopeId): array
-    {
-        $columns = [
-            'program_id' => null,
-            'department_id' => null,
-            'section_id' => null,
-            'scope_student_user_id' => null,
-        ];
-
-        if ($scopeType === 'all') {
-            return $columns;
-        }
-
-        if ($scopeId === null || $scopeId <= 0) {
-            throw ValidationException::withMessages([
-                'scope_id' => 'Scope ID is required for the selected scope type.',
-            ]);
-        }
-
-        $scopeExists = match ($scopeType) {
-            'program' => DB::table('programs')
-                ->where('school_id', $schoolId)
-                ->where('id', $scopeId)
-                ->exists(),
-            'department' => DB::table('departments')
-                ->where('school_id', $schoolId)
-                ->where('id', $scopeId)
-                ->exists(),
-            'section' => DB::table('sections')
-                ->where('school_id', $schoolId)
-                ->where('id', $scopeId)
-                ->exists(),
-            'student' => DB::table('user_roles')
-                ->join('roles', 'roles.id', '=', 'user_roles.role_id')
-                ->where('user_roles.school_id', $schoolId)
-                ->where('user_roles.user_id', $scopeId)
-                ->where('user_roles.is_active', true)
-                ->where('roles.code', 'student')
-                ->exists(),
-            default => false,
-        };
-
-        if (! $scopeExists) {
-            throw ValidationException::withMessages([
-                'scope_id' => 'Scope record does not belong to the active school.',
-            ]);
-        }
-
-        return match ($scopeType) {
-            'program' => [...$columns, 'program_id' => $scopeId],
-            'department' => [...$columns, 'department_id' => $scopeId],
-            'section' => [...$columns, 'section_id' => $scopeId],
-            'student' => [...$columns, 'scope_student_user_id' => $scopeId],
-            default => $columns,
-        };
     }
 }

@@ -16,11 +16,13 @@ class Program extends Model
         'code',
         'name',
         'degree_level',
+        'curriculum_year_count',
         'max_units_per_semester',
         'status',
     ];
 
     protected $casts = [
+        'curriculum_year_count' => 'integer',
         'max_units_per_semester' => 'decimal:1',
     ];
 

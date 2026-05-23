@@ -18,12 +18,17 @@ class AuthController extends Controller
     public function __construct(
         private readonly RbacService $rbacService,
         private readonly AuditLogService $auditLogService,
-    ) {
-    }
+    ) {}
 
     public function showLoginForm(): View
     {
-        return view('tenant.login');
+        return view('tenant.login', [
+            'prefillSchoolCode' => null,
+            'schoolName' => null,
+            'schoolLogoUrl' => null,
+            'schoolCoverUrl' => null,
+            'schoolTheme' => null,
+        ]);
     }
 
     public function login(Request $request): RedirectResponse|JsonResponse
@@ -40,7 +45,9 @@ class AuthController extends Controller
             ->first();
 
         if ($school === null) {
-            return back()->withErrors(['school_code' => 'School is not available for tenant login.'])->withInput();
+            return back()->withErrors([
+                'school_code' => 'Your account is currently suspended. Please contact our Customer Support team for assistance and further information',
+            ])->withInput();
         }
 
         $user = User::query()
@@ -70,6 +77,8 @@ class AuthController extends Controller
         $request->session()->regenerate();
         $request->session()->put('user_id', (int) $user->id);
         $request->session()->put('active_school_id', (int) $school->id);
+        $request->session()->put('active_school_name', $school->name);
+        $request->session()->put('active_school_logo_url', $school->schoolSealLogoUrl() ?? $school->logo_url);
         $request->session()->put('role_codes', $roleCodes);
         $request->session()->put('pending_student_activation', false);
         $request->session()->put('permission_codes', $this->rbacService->permissionCodesForUserInSchool((int) $user->id, (int) $school->id));
@@ -146,7 +155,15 @@ class AuthController extends Controller
             );
         }
 
-        $request->session()->forget(['user_id', 'active_school_id', 'role_codes', 'permission_codes', 'pending_student_activation']);
+        $request->session()->forget([
+            'user_id',
+            'active_school_id',
+            'active_school_name',
+            'active_school_logo_url',
+            'role_codes',
+            'permission_codes',
+            'pending_student_activation',
+        ]);
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
@@ -156,5 +173,4 @@ class AuthController extends Controller
 
         return redirect($redirectUrl);
     }
-
 }

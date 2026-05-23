@@ -14,7 +14,13 @@ class LmsQuizAnswer extends Model
         'question_id',
         'choice_id',
         'essay_answer',
+        'response_payload',
+        'student_attachment_path',
         'points_awarded',
+    ];
+
+    protected $casts = [
+        'response_payload' => 'array',
     ];
 
     public function attempt(): BelongsTo

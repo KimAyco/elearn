@@ -4,6 +4,7 @@ use App\Http\Controllers\Tenant\AdminController;
 use App\Http\Controllers\Tenant\BillingController;
 use App\Http\Controllers\Tenant\EnrollmentController;
 use App\Http\Controllers\Tenant\GradeController;
+use App\Http\Controllers\Tenant\GradeSchemeItemQuizLinkController;
 use App\Http\Controllers\Tenant\SubjectOfferingController;
 use Illuminate\Support\Facades\Route;
 
@@ -30,6 +31,10 @@ Route::middleware(['web', 'tenant.context'])->prefix('tenant')->group(function (
 
     Route::post('/grades/draft', [GradeController::class, 'upsertDraft'])
         ->middleware('tenant.permission:teacher.grades.submit');
+    Route::post('/grades/sync-scheme-item', [GradeController::class, 'syncSchemeItemForEnrollment'])
+        ->middleware('tenant.permission:teacher.grades.submit');
+    Route::post('/grades/{grade}/sync-scheme-item/{schemeItem}', [GradeController::class, 'syncSchemeItem'])
+        ->middleware('tenant.permission:teacher.grades.submit');
     Route::post('/grades/{grade}/submit', [GradeController::class, 'submit'])
         ->middleware('tenant.permission:teacher.grades.submit');
     Route::post('/grades/{grade}/return-to-draft', [GradeController::class, 'returnToDraft'])
@@ -42,6 +47,11 @@ Route::middleware(['web', 'tenant.context'])->prefix('tenant')->group(function (
         ->middleware('tenant.permission:registrar.grades.release');
     Route::get('/grades/mine/released', [GradeController::class, 'myReleasedGrades'])
         ->middleware('tenant.permission:student.grades.view');
+
+    Route::get('/lms/classes/{classGroup}/{subject}/grade-scheme-link-options', [GradeSchemeItemQuizLinkController::class, 'linkOptions'])
+        ->middleware('tenant.permission:teacher.content.manage');
+    Route::post('/grade-scheme-items/link-lms-quiz', [GradeSchemeItemQuizLinkController::class, 'link'])
+        ->middleware('tenant.permission:teacher.content.manage');
 
     Route::patch('/subject-offerings/{subjectOffering}/assign-teacher', [SubjectOfferingController::class, 'assignTeacher'])
         ->middleware('tenant.permission:dean.subject_assign');

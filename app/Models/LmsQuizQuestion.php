@@ -3,8 +3,8 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class LmsQuizQuestion extends Model
 {
@@ -14,8 +14,17 @@ class LmsQuizQuestion extends Model
         'quiz_id',
         'type',
         'question_text',
+        'settings',
+        'teacher_attachment_path',
+        'media_type',
+        'media_path',
+        'media_url',
         'points',
         'position',
+    ];
+
+    protected $casts = [
+        'settings' => 'array',
     ];
 
     public function quiz(): BelongsTo

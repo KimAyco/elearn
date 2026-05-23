@@ -3,24 +3,12 @@
 @section('title', 'Add Department & Program - Admin')
 
 @section('content')
-<div class="app-shell">
-    @include('tenant.partials.sidebar', ['active' => 'admin'])
+@include('tenant.partials.tenant-mock-ui')
+<div class="app-shell tenant-ui-mock">
+    @include('tenant.partials.sidebar', ['active' => 'admin', 'sidebarClass' => 'sidebar--edu-mock'])
 
     <div class="main-content">
-        <header class="topbar">
-            <div style="display:flex; align-items:center; gap:12px;">
-                <button class="hamburger" aria-label="Toggle menu">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-                </button>
-                <span class="topbar-title">Add Department & Program</span>
-            </div>
-            <div class="topbar-right">
-                <div class="topbar-user">
-                    <div class="avatar">{{ strtoupper(substr(auth()->user()->full_name ?? 'U', 0, 1)) }}</div>
-                    <span>{{ auth()->user()->full_name ?? 'User' }}</span>
-                </div>
-            </div>
-        </header>
+        @include('tenant.partials.mock-topbar')
 
         <main class="page-body add-structure-page">
             <div class="page-header">
@@ -33,6 +21,14 @@
                 </div>
                 <h1>Add Department & Program</h1>
                 <p>Create new departments and programs for your academic structure.</p>
+                <p class="add-structure-ai-cta">
+                    <a href="{{ url('/tenant/admin?tab=structure&ai_setup=1') }}" class="btn ghost sm">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px;vertical-align:-2px">
+                            <path d="M12 2l2.39 4.84L20 8l-4 3.9.94 5.5L12 14.77 7.06 17.4 8 11.9 4 8l5.61-1.16z"/>
+                        </svg>
+                        Try AI Setup Assistant
+                    </a>
+                </p>
             </div>
 
             @if (session('status'))
@@ -107,6 +103,14 @@
                                     <option value="certificate">Certificate</option>
                                 </select>
                             </div>
+                            <div class="admin-structure-field">
+                                <label class="admin-structure-label">Curriculum Years</label>
+                                <select name="curriculum_year_count" required class="admin-structure-input">
+                                    @for ($year = 1; $year <= 8; $year++)
+                                        <option value="{{ $year }}" {{ $year === 4 ? 'selected' : '' }}>{{ $year }} {{ $year === 1 ? 'Year' : 'Years' }}</option>
+                                    @endfor
+                                </select>
+                            </div>
                             <div class="admin-structure-field admin-structure-field--action">
                                 <button class="btn primary sm" type="submit">Add Program</button>
                             </div>
@@ -127,6 +131,7 @@
 .add-structure-page .page-header { margin-bottom: 24px; }
 .add-structure-page .breadcrumb a { color: var(--accent); }
 .add-structure-back { margin-top: 24px; }
+.add-structure-ai-cta { margin-top: 10px; }
 
 .admin-structure-panels {
     display: grid;

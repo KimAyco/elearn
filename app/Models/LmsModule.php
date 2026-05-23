@@ -17,6 +17,7 @@ class LmsModule extends Model
         'lesson_id',
         'uploaded_by_user_id',
         'type',
+        'file_access_mode',
         'title',
         'description',
         'content',
@@ -53,4 +54,3 @@ class LmsModule extends Model
         return $this->belongsTo(LmsLesson::class, 'lesson_id');
     }
 }
-

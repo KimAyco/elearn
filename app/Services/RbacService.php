@@ -62,5 +62,29 @@ class RbacService
 
         return $id !== null ? (int) $id : null;
     }
-}
 
+    /**
+     * User id stored on generated billing rows when finance_staff is absent.
+     * Precedence: finance_staff → school_admin → $fallbackUserId (typically the student).
+     */
+    public function firstBillingGeneratorUserId(int $schoolId, int $fallbackUserId): int
+    {
+        $finance = $this->firstFinanceUserId($schoolId);
+        if ($finance !== null) {
+            return $finance;
+        }
+
+        $admin = DB::table('user_roles')
+            ->join('roles', 'roles.id', '=', 'user_roles.role_id')
+            ->where('user_roles.school_id', $schoolId)
+            ->where('user_roles.is_active', true)
+            ->where('roles.code', 'school_admin')
+            ->value('user_roles.user_id');
+
+        if ($admin !== null) {
+            return (int) $admin;
+        }
+
+        return $fallbackUserId > 0 ? $fallbackUserId : 0;
+    }
+}

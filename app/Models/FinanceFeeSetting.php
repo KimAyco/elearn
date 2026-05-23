@@ -21,6 +21,7 @@ class FinanceFeeSetting extends Model
         'program_id',
         'enrollment_fee',
         'price_per_course_unit',
+        'manual_enrollment_transaction_fee',
         'tuition_fee',
         'status',
         'created_by_user_id',
@@ -31,6 +32,7 @@ class FinanceFeeSetting extends Model
         return [
             'enrollment_fee' => 'decimal:2',
             'price_per_course_unit' => 'decimal:2',
+            'manual_enrollment_transaction_fee' => 'decimal:2',
             'tuition_fee' => 'decimal:2',
         ];
     }

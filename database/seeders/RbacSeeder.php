@@ -78,6 +78,7 @@ class RbacSeeder extends Seeder
                 'registrar.grades.release',
             ],
             'dean' => [
+                'school_admin.manage_curriculum',
                 'dean.grades.review',
                 'dean.subject_assign',
             ],

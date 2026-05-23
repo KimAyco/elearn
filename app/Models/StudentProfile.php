@@ -17,7 +17,15 @@ class StudentProfile extends Model
         'program_id',
         'department_id',
         'year_level',
+        'transferee_manual_enrollment_completed_at',
     ];
+
+    protected function casts(): array
+    {
+        return [
+            'transferee_manual_enrollment_completed_at' => 'datetime',
+        ];
+    }
 
     public function school(): BelongsTo
     {
@@ -34,4 +42,3 @@ class StudentProfile extends Model
         return $this->belongsTo(Program::class);
     }
 }
-

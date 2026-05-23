@@ -14,6 +14,7 @@ class UserRole extends Model
         'user_id',
         'school_id',
         'role_id',
+        'department_id',
         'is_active',
         'assigned_by_user_id',
         'assigned_at',
@@ -41,5 +42,9 @@ class UserRole extends Model
     {
         return $this->belongsTo(School::class);
     }
-}
 
+    public function department(): BelongsTo
+    {
+        return $this->belongsTo(Department::class);
+    }
+}

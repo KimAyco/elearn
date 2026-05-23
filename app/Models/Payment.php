@@ -16,6 +16,11 @@ class Payment extends Model
         'student_user_id',
         'amount',
         'reference_no',
+        'official_receipt_no',
+        'payment_method',
+        'pay_from',
+        'manual_receipt_path',
+        'force_cashier_review',
         'status',
         'remarks',
         'submitted_at',
@@ -27,6 +32,7 @@ class Payment extends Model
     {
         return [
             'amount' => 'decimal:2',
+            'force_cashier_review' => 'bool',
             'submitted_at' => 'datetime',
             'verified_at' => 'datetime',
         ];
@@ -41,5 +47,9 @@ class Payment extends Model
     {
         return $this->belongsTo(User::class, 'student_user_id');
     }
-}
 
+    public function verifiedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'verified_by_finance_user_id');
+    }
+}

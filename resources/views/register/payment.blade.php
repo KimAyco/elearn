@@ -7,8 +7,9 @@
     <div class="page-header" style="margin-bottom: 18px;">
         <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
             <div class="card-icon green" style="width:34px; height:34px;">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                    <path d="m9 12 2 2 4-4"></path>
                 </svg>
             </div>
             <h1 style="margin:0;">School Registration Payment</h1>
@@ -29,8 +30,12 @@
         <div class="card-header">
             <h2>
                 <div class="card-icon blue">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M4 21h16"></path><path d="M6 21V7l6-4 6 4v14"></path><path d="M10 11h4"></path><path d="M10 15h4"></path>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect>
+                        <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
+                        <path d="M9 14h6"></path>
+                        <path d="M9 10h2"></path>
+                        <path d="M9 18h5"></path>
                     </svg>
                 </div>
                 Registration Summary
@@ -64,34 +69,39 @@
         <div class="card-header">
             <h2>
                 <div class="card-icon amber">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M12 2v20"></path><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect>
+                        <path d="M12 18h.01"></path>
                     </svg>
                 </div>
                 Choose payment
             </h2>
         </div>
 
-        <p class="text-muted" style="margin-bottom:14px;">Only <strong>GCash</strong> and <strong>Maya</strong> are available. You will be redirected to authorize the payment.</p>
+        <p class="text-muted" style="margin-bottom:14px;">Only <strong>GCash</strong> and <strong>Maya</strong> are available. You will be redirected to PayMongo to authorize the payment.</p>
 
-        <div class="stack" style="display:flex; flex-direction:column; gap:12px;">
-            <form method="POST" action="{{ route('register.school.payment.confirm', ['registration' => $registration->id, 'token' => request('token')]) }}" style="margin:0;">
-                @csrf
-                <input type="hidden" name="payment_method" value="gcash">
-                <input type="hidden" name="mock_confirm" value="1">
-                <button type="submit" class="btn success" style="width:100%; display:flex; align-items:center; justify-content:center; gap:10px;">
-                    <span style="font-size:1.25rem;">💙</span> Pay with GCash
-                </button>
-            </form>
-            <form method="POST" action="{{ route('register.school.payment.confirm', ['registration' => $registration->id, 'token' => request('token')]) }}" style="margin:0;">
-                @csrf
-                <input type="hidden" name="payment_method" value="paymaya">
-                <input type="hidden" name="mock_confirm" value="1">
-                <button type="submit" class="btn success" style="width:100%; display:flex; align-items:center; justify-content:center; gap:10px; background:#00a651; border-color:#00a651;">
-                    <span style="font-size:1.25rem;">💚</span> Pay with Maya
-                </button>
-            </form>
-        </div>
+        @if(empty($paymongoConfigured))
+            <div class="alert error" style="margin-bottom:14px;">
+                <span>Online payment is not configured on this server. Add <strong>PAYMONGO_SECRET_KEY</strong> to the environment, then try again.</span>
+            </div>
+        @endif
+
+        <form method="POST" action="{{ route('register.school.payment.confirm', ['registration' => $registration->id, 'token' => request('token')]) }}" style="margin:0; display:flex; flex-direction:column; gap:12px;">
+            @csrf
+            <label style="display:flex; align-items:flex-start; gap:12px; font-size:16px; line-height:1.5; color:#0f172a; cursor:pointer; padding:10px 12px; border-radius:10px; background:#f8fafc;">
+                <input type="checkbox" name="terms_accepted" value="1" style="margin-top:3px; width:18px; height:18px; flex:0 0 auto;" {{ old('terms_accepted') ? 'checked' : '' }} required>
+                <span style="display:block;">I agree to pay the amount shown above through PayMongo, and I understand my school will be activated after super admin approval.</span>
+            </label>
+
+            <button type="submit" name="payment_method" value="gcash" class="btn gcash" style="width:100%; display:flex; align-items:center; justify-content:center; gap:10px;" @if(empty($paymongoConfigured)) disabled @endif>
+                <img src="{{ asset('images/payments/gcash.webp') }}" alt="" width="24" height="24" loading="lazy" decoding="async" style="height:22px;width:auto;max-height:22px;object-fit:contain;flex-shrink:0;display:block;" aria-hidden="true">
+                <span>Pay with GCash</span>
+            </button>
+            <button type="submit" name="payment_method" value="paymaya" class="btn success" style="width:100%; display:flex; align-items:center; justify-content:center; gap:10px; background:#00a651; border-color:#00a651;" @if(empty($paymongoConfigured)) disabled @endif>
+                <img src="{{ asset('images/payments/maya.svg') }}" alt="" loading="lazy" decoding="async" style="height:18px;width:auto;max-width:72px;object-fit:contain;flex-shrink:0;display:block;filter:brightness(0) invert(1);" aria-hidden="true">
+                <span>Pay with Maya</span>
+            </button>
+        </form>
 
         <div style="margin-top:20px;">
             <a href="{{ route('register.school.form') }}" class="btn secondary">Back</a>

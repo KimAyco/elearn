@@ -12,6 +12,11 @@ class FinanceSetting extends Model
     protected $fillable = [
         'school_id',
         'auto_approve_payments',
+        'manual_payment_destination_name',
+        'manual_payment_destination_account_name',
+        'manual_payment_destination_account_number',
+        'manual_payment_destination_instructions',
+        'manual_payment_channels',
         'updated_by_user_id',
     ];
 
@@ -19,7 +24,7 @@ class FinanceSetting extends Model
     {
         return [
             'auto_approve_payments' => 'bool',
+            'manual_payment_channels' => 'array',
         ];
     }
 }
-

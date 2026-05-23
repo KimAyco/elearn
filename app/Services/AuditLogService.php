@@ -23,18 +23,27 @@ class AuditLogService
     ): void {
         $request ??= request();
 
-        $sessionRoleCodes = (array) $request->session()->get('role_codes', []);
+        $sessionRoleCodes = [];
+        $sessionSchoolId = null;
+        $sessionUserId = null;
+        $sessionSuperAdminId = null;
+        if ($request->hasSession()) {
+            $sessionRoleCodes = (array) $request->session()->get('role_codes', []);
+            $sessionSchoolId = $request->session()->get('active_school_id');
+            $sessionUserId = $request->session()->get('user_id');
+            $sessionSuperAdminId = $request->session()->get('super_admin_id');
+        }
 
         $resolvedSchoolId = $schoolId
             ?? $request->attributes->get('active_school_id')
-            ?? $request->session()->get('active_school_id');
+            ?? $sessionSchoolId;
 
         $resolvedActorUserId = $actorUserId
             ?? $request->attributes->get('actor_user_id')
-            ?? $request->session()->get('user_id');
+            ?? $sessionUserId;
 
         $resolvedActorSuperAdminId = $actorSuperAdminId
-            ?? $request->session()->get('super_admin_id');
+            ?? $sessionSuperAdminId;
 
         $resolvedRoleCode = $actorRoleCode
             ?? ($sessionRoleCodes[0] ?? null);
@@ -63,4 +72,3 @@ class AuditLogService
         ]);
     }
 }
-

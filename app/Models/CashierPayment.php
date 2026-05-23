@@ -16,6 +16,7 @@ class CashierPayment extends Model
         'billing_id',
         'transaction_id',
         'description',
+        'payer_name',
         'amount',
         'payment_type',
         'reference_no',

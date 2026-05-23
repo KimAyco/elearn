@@ -19,6 +19,8 @@ class BillingRule extends Model
         'semester_id',
         'charge_type',
         'billing_category_id',
+        'applicant_type_scope',
+        'billing_frequency',
         'year_level',
         'program_id',
         'department_id',

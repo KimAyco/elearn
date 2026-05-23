@@ -7,12 +7,16 @@ use App\Models\ClassDayProfile;
 use App\Models\ClassGenerationRun;
 use App\Models\ClassGroup;
 use App\Models\ClassSession;
+use App\Models\Semester;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 class ClassesSchedulingService
 {
+    /** Manual timetable moves accept quarter-hour start times (independent of auto-generate slot size). */
+    public const MANUAL_MOVE_STEP_MINUTES = 15;
+
     private const PREFERRED_START_MIN = (8 * 60) + 30; // 08:30
 
     private const PREFERRED_END_MIN = (17 * 60) + 30; // 17:30
@@ -55,11 +59,18 @@ class ClassesSchedulingService
         $breaks = $profile->breaks->sortBy('start_time')->values();
         $this->validateBreaks($profile, $breaks, $slotMinutes);
 
+        $scheduleSemesterId = (int) ($classGroup->semester_id ?? 0);
+        if ($scheduleSemesterId <= 0) {
+            throw new RuntimeException(
+                'This class group is not tied to a specific semester. Use “Generate All (Semester)” on the Classes tab for the term you are scheduling.'
+            );
+        }
+
         $requiredSessions = $this->buildSessionRequirements(
             schoolId: $schoolId,
             programId: (int) $classGroup->program_id,
             yearLevel: (int) $classGroup->year_level,
-            semesterId: (int) $classGroup->semester_id,
+            semesterId: $scheduleSemesterId,
         );
 
         $run = ClassGenerationRun::query()->create([
@@ -77,7 +88,8 @@ class ClassesSchedulingService
             $days,
             $breaks,
             $requiredSessions,
-            $run
+            $run,
+            $scheduleSemesterId,
         ): array {
             // Replace mode: clear prior draft sessions for this class group.
             ClassSession::query()
@@ -87,8 +99,8 @@ class ClassesSchedulingService
                 ->delete();
 
             $groupBusy = $this->loadGroupBusyIntervals($schoolId, (int) $classGroup->id);
-            $teacherBusy = $this->loadTeacherBusyIntervals($schoolId, (int) $classGroup->semester_id);
-            $teacherLoads = $this->loadTeacherLoads($schoolId, (int) $classGroup->semester_id);
+            $teacherBusy = $this->loadTeacherBusyIntervals($schoolId, $scheduleSemesterId);
+            $teacherLoads = $this->loadTeacherLoads($schoolId, $scheduleSemesterId);
 
             $summary = $this->generateInternal(
                 schoolId: $schoolId,
@@ -99,6 +111,7 @@ class ClassesSchedulingService
                 breaks: $breaks,
                 requiredSessions: $requiredSessions,
                 runId: (int) $run->id,
+                scheduleSemesterId: $scheduleSemesterId,
                 groupBusy: $groupBusy,
                 teacherBusy: $teacherBusy,
                 teacherLoads: $teacherLoads,
@@ -124,16 +137,34 @@ class ClassesSchedulingService
      */
     public function generateForSemester(int $schoolId, int $semesterId, int $actorUserId): array
     {
+        $anchorSemester = Semester::query()
+            ->where('school_id', $schoolId)
+            ->whereKey($semesterId)
+            ->first(['id', 'term_code']);
+
+        if ($anchorSemester === null) {
+            throw new RuntimeException('The selected semester does not belong to your school.');
+        }
+
+        $semesterIdsSameTermSlot = $this->semesterIdsSharingTermCode($schoolId, $semesterId);
+
         $classGroups = ClassGroup::query()
             ->with(['profile.breaks'])
             ->where('school_id', $schoolId)
-            ->where('semester_id', $semesterId)
+            ->where('status', '!=', 'archived')
+            ->where(function ($q) use ($semesterIdsSameTermSlot): void {
+                $q->whereNull('semester_id')
+                    ->orWhereIn('semester_id', $semesterIdsSameTermSlot);
+            })
             ->orderBy('year_level')
             ->orderBy('name')
             ->get();
 
         if ($classGroups->isEmpty()) {
-            throw new RuntimeException('No class groups found for selected semester.');
+            throw new RuntimeException(
+                'No class groups are available for this term. In Admin → Classes, open Group Builder and create at least one section '.
+                '(program, year level, day profile). Archived groups are skipped. Then run Generate Schedule again.'
+            );
         }
 
         $this->sharedTeacherBusy = $this->loadTeacherBusyIntervals($schoolId, $semesterId);
@@ -141,7 +172,7 @@ class ClassesSchedulingService
 
         $groupSummaries = [];
 
-        DB::transaction(function () use ($schoolId, $actorUserId, $classGroups, &$groupSummaries): void {
+        DB::transaction(function () use ($schoolId, $actorUserId, $semesterId, $classGroups, &$groupSummaries): void {
             foreach ($classGroups as $classGroup) {
                 $profile = $classGroup->profile;
                 if ($profile === null) {
@@ -155,6 +186,7 @@ class ClassesSchedulingService
                         'unassigned_teacher' => [],
                         'info' => [['subject_code' => '-', 'message' => 'Skipped: class group has no valid day profile.']],
                     ];
+
                     continue;
                 }
 
@@ -171,6 +203,7 @@ class ClassesSchedulingService
                         'unassigned_teacher' => [],
                         'info' => [['subject_code' => '-', 'message' => 'Skipped: class profile has no active class days.']],
                     ];
+
                     continue;
                 }
 
@@ -188,7 +221,7 @@ class ClassesSchedulingService
                     schoolId: $schoolId,
                     programId: (int) $classGroup->program_id,
                     yearLevel: (int) $classGroup->year_level,
-                    semesterId: (int) $classGroup->semester_id,
+                    semesterId: $semesterId,
                 );
 
                 $run = ClassGenerationRun::query()->create([
@@ -207,6 +240,7 @@ class ClassesSchedulingService
                     breaks: $breaks,
                     requiredSessions: $requiredSessions,
                     runId: (int) $run->id,
+                    scheduleSemesterId: $semesterId,
                     groupBusy: $groupBusy,
                     teacherBusy: $this->sharedTeacherBusy,
                     teacherLoads: $this->sharedTeacherLoads,
@@ -236,7 +270,7 @@ class ClassesSchedulingService
     }
 
     /**
-     * @param Collection<int, ClassBreakBlock> $breaks
+     * @param  Collection<int, ClassBreakBlock>  $breaks
      */
     public function validateBreaks(ClassDayProfile $profile, Collection $breaks, int $slotMinutes): void
     {
@@ -266,6 +300,169 @@ class ClassesSchedulingService
         }
     }
 
+    public function moveSession(int $schoolId, int $sessionId, int $dayOfWeek, string $startTime): void
+    {
+        $session = ClassSession::query()
+            ->with(['classGroup.profile.breaks'])
+            ->where('school_id', $schoolId)
+            ->find($sessionId);
+
+        if ($session === null) {
+            throw new RuntimeException('Session not found.');
+        }
+
+        if (! in_array((string) $session->status, ['draft', 'locked'], true)) {
+            throw new RuntimeException('This session cannot be moved.');
+        }
+
+        $profile = $session->classGroup?->profile;
+        if ($profile === null) {
+            throw new RuntimeException('Class group has no day profile for scheduling.');
+        }
+
+        $days = $this->normalizeDaysMask((array) ($profile->days_mask ?? [1, 2, 3, 4, 5]));
+        if (! in_array($dayOfWeek, $days, true)) {
+            throw new RuntimeException('Selected day is not in this class profile.');
+        }
+
+        $moveStepMinutes = self::MANUAL_MOVE_STEP_MINUTES;
+        $startMin = $this->toMinutes($this->normalizeTimeInput($startTime));
+        $duration = max(30, (int) $session->duration_minutes);
+        $endMin = $startMin + $duration;
+
+        if (! $this->isSlotAligned($startMin, $moveStepMinutes)) {
+            throw new RuntimeException("Start time must align to {$moveStepMinutes}-minute increments (e.g. 4:00, 4:15, 4:30).");
+        }
+
+        $breaks = $profile->breaks->sortBy('start_time');
+        $segmentsByDay = $this->buildAvailableSegmentsByDay($profile, $breaks, $days);
+        if (! $this->intervalFitsInSegments($segmentsByDay[$dayOfWeek] ?? [], $startMin, $endMin)) {
+            throw new RuntimeException('Session does not fit within class hours or overlaps a break.');
+        }
+
+        $groupBusy = [];
+        foreach (ClassSession::query()
+            ->where('school_id', $schoolId)
+            ->where('class_group_id', (int) $session->class_group_id)
+            ->whereIn('status', ['draft', 'locked'])
+            ->whereKeyNot($sessionId)
+            ->where('day_of_week', $dayOfWeek)
+            ->get(['start_time', 'end_time']) as $row) {
+            $this->pushInterval(
+                $groupBusy,
+                $dayOfWeek,
+                $this->toMinutes((string) $row->start_time),
+                $this->toMinutes((string) $row->end_time),
+            );
+        }
+
+        if ($this->hasOverlap($groupBusy[$dayOfWeek] ?? [], $startMin, $endMin)) {
+            throw new RuntimeException('This class group already has another session at that time.');
+        }
+
+        $teacherId = $session->teacher_user_id !== null ? (int) $session->teacher_user_id : null;
+        if ($teacherId !== null) {
+            $scheduleSemesterId = (int) ($session->semester_id ?? $session->classGroup?->semester_id ?? 0);
+            if ($scheduleSemesterId <= 0) {
+                throw new RuntimeException('Cannot validate teacher availability without a semester.');
+            }
+
+            $semesterIds = $this->semesterIdsSharingTermCode($schoolId, $scheduleSemesterId);
+            $teacherBusy = [];
+            foreach (ClassSession::query()
+                ->join('class_groups', 'class_groups.id', '=', 'class_sessions.class_group_id')
+                ->where('class_sessions.school_id', $schoolId)
+                ->where('class_sessions.teacher_user_id', $teacherId)
+                ->whereIn('class_sessions.status', ['draft', 'locked'])
+                ->whereKeyNot($sessionId)
+                ->where('class_sessions.day_of_week', $dayOfWeek)
+                ->where(function ($q) use ($semesterIds): void {
+                    $q->whereIn('class_sessions.semester_id', $semesterIds)
+                        ->orWhere(function ($q2) use ($semesterIds): void {
+                            $q2->whereNull('class_sessions.semester_id')
+                                ->whereIn('class_groups.semester_id', $semesterIds);
+                        })
+                        ->orWhere(function ($q2) use ($semesterIds): void {
+                            $q2->whereNull('class_groups.semester_id')
+                                ->whereIn('class_sessions.semester_id', $semesterIds);
+                        });
+                })
+                ->get(['class_sessions.start_time', 'class_sessions.end_time']) as $row) {
+                $this->pushInterval(
+                    $teacherBusy,
+                    $dayOfWeek,
+                    $this->toMinutes((string) $row->start_time),
+                    $this->toMinutes((string) $row->end_time),
+                );
+            }
+
+            if ($this->hasOverlap($teacherBusy[$dayOfWeek] ?? [], $startMin, $endMin)) {
+                throw new RuntimeException('The assigned teacher already has another class at that time.');
+            }
+        }
+
+        $session->update([
+            'day_of_week' => $dayOfWeek,
+            'start_time' => $this->toTime($startMin),
+            'end_time' => $this->toTime($endMin),
+        ]);
+    }
+
+    public function assignSessionTeacher(int $schoolId, int $sessionId, ?int $teacherUserId): void
+    {
+        $session = ClassSession::query()
+            ->where('school_id', $schoolId)
+            ->find($sessionId);
+
+        if ($session === null) {
+            throw new RuntimeException('Session not found.');
+        }
+
+        if ($teacherUserId === null || $teacherUserId <= 0) {
+            $session->update(['teacher_user_id' => null]);
+
+            return;
+        }
+
+        $isTeacher = DB::table('user_roles')
+            ->join('roles', 'roles.id', '=', 'user_roles.role_id')
+            ->where('user_roles.school_id', $schoolId)
+            ->where('user_roles.user_id', $teacherUserId)
+            ->where('user_roles.is_active', true)
+            ->where('roles.code', 'teacher')
+            ->exists();
+
+        if (! $isTeacher) {
+            throw new RuntimeException('Selected user is not an active teacher for this school.');
+        }
+
+        $session->update(['teacher_user_id' => $teacherUserId]);
+    }
+
+    /**
+     * @param  array<int, array{start:int,end:int}>  $segments
+     */
+    private function intervalFitsInSegments(array $segments, int $startMin, int $endMin): bool
+    {
+        foreach ($segments as $segment) {
+            if ($startMin >= (int) $segment['start'] && $endMin <= (int) $segment['end']) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function normalizeTimeInput(string $time): string
+    {
+        $time = trim($time);
+        if (preg_match('/^\d{1,2}:\d{2}$/', $time) === 1) {
+            return $time.':00';
+        }
+
+        return $time;
+    }
+
     /**
      * @return array<int>
      */
@@ -283,26 +480,80 @@ class ClassesSchedulingService
     }
 
     /**
+     * Semester row ids that share the same term_code as the anchor semester (e.g. every "1ST" record).
+     * Teacher busy/load must consider all of them; otherwise generating section A (semester id 12) will ignore
+     * Jake's sessions on section B (semester id 13) and double-book the same wall-clock slot.
+     *
+     * @return array<int, int>
+     */
+    private function semesterIdsSharingTermCode(int $schoolId, int $semesterId): array
+    {
+        $anchor = Semester::query()
+            ->where('school_id', $schoolId)
+            ->whereKey($semesterId)
+            ->first(['id', 'term_code']);
+
+        if ($anchor === null) {
+            return [(int) $semesterId];
+        }
+
+        $termCode = strtoupper(trim((string) ($anchor->term_code ?? '')));
+        if ($termCode === '') {
+            $termCode = '1ST';
+        }
+
+        $ids = Semester::query()
+            ->where('school_id', $schoolId)
+            ->whereRaw('UPPER(TRIM(term_code)) = ?', [$termCode])
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        return $ids !== [] ? $ids : [(int) $semesterId];
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function buildSessionRequirements(int $schoolId, int $programId, int $yearLevel, int $semesterId): array
     {
-        $items = DB::table('program_curriculum_items')
+        $anchorSemester = Semester::query()
+            ->where('school_id', $schoolId)
+            ->whereKey($semesterId)
+            ->first(['id', 'term_code']);
+
+        if ($anchorSemester === null) {
+            throw new RuntimeException('Semester not found for curriculum lookup.');
+        }
+
+        // Curriculum rows are often keyed to an older semester id; match by term slot (1ST/2ND/…) like class groups.
+        $semesterIdsSameTerm = $this->semesterIdsSharingTermCode($schoolId, $semesterId);
+
+        $rows = DB::table('program_curriculum_items')
             ->join('subjects', 'subjects.id', '=', 'program_curriculum_items.subject_id')
             ->where('program_curriculum_items.school_id', $schoolId)
             ->where('program_curriculum_items.program_id', $programId)
             ->where('program_curriculum_items.year_level', $yearLevel)
-            ->where('program_curriculum_items.semester_id', $semesterId)
+            ->whereIn('program_curriculum_items.semester_id', $semesterIdsSameTerm)
             ->select(
                 'subjects.id as subject_id',
                 'subjects.code as subject_code',
                 'subjects.weekly_hours'
             )
+            ->orderByRaw('CASE WHEN program_curriculum_items.semester_id = ? THEN 0 ELSE 1 END', [$semesterId])
+            ->orderByDesc('program_curriculum_items.id')
             ->orderBy('subjects.code')
             ->get();
 
+        $items = $rows->unique(fn ($row): int => (int) $row->subject_id)->values();
+
         if ($items->isEmpty()) {
-            throw new RuntimeException('No curriculum subjects found for selected program/year/semester.');
+            throw new RuntimeException(
+                'No curriculum subjects found for this program, year level, and term. Add them under Admin → Academic Structure (curriculum planner). '.
+                'If you already added them for a past school year, re-save or duplicate them for the current year\'s semester record.'
+            );
         }
 
         $sessions = [];
@@ -314,6 +565,7 @@ class ClassesSchedulingService
 
             if ($weeklyHours <= 0) {
                 $info[] = ['subject_code' => $subjectCode, 'message' => 'Skipped: weekly hours is zero.'];
+
                 continue;
             }
 
@@ -325,6 +577,7 @@ class ClassesSchedulingService
                     'duration_minutes' => 60,
                 ];
                 $info[] = ['subject_code' => $subjectCode, 'message' => 'Lab omitted (weekly_hours < 2).'];
+
                 continue;
             }
 
@@ -352,6 +605,7 @@ class ClassesSchedulingService
             if ($durationOrder !== 0) {
                 return $durationOrder;
             }
+
             return strcmp((string) $a['subject_code'], (string) $b['subject_code']);
         });
 
@@ -382,8 +636,8 @@ class ClassesSchedulingService
     }
 
     /**
-     * @param Collection<int, ClassBreakBlock> $breaks
-     * @param array<int> $days
+     * @param  Collection<int, ClassBreakBlock>  $breaks
+     * @param  array<int>  $days
      * @return array<int, array<int, array{start:int,end:int}>>
      */
     private function buildAvailableSegmentsByDay(ClassDayProfile $profile, Collection $breaks, array $days): array
@@ -445,6 +699,7 @@ class ClassesSchedulingService
             if ($loadA !== $loadB) {
                 return $loadA <=> $loadB;
             }
+
             return $a <=> $b;
         });
 
@@ -452,9 +707,9 @@ class ClassesSchedulingService
     }
 
     /**
-     * @param array<int, array<int, array{start:int,end:int}>> $segmentsByDay
-     * @param array<int, array<int, array{start:int,end:int}>> $groupBusy
-     * @param array<int, array<int, array<int, array{start:int,end:int}>>> $teacherBusy
+     * @param  array<int, array<int, array{start:int,end:int}>>  $segmentsByDay
+     * @param  array<int, array<int, array{start:int,end:int}>>  $groupBusy
+     * @param  array<int, array<int, array<int, array{start:int,end:int}>>>  $teacherBusy
      * @return array<string, int|string>|null
      */
     private function findPlacement(
@@ -494,6 +749,7 @@ class ClassesSchedulingService
             windowEnd: self::PREFERRED_END_MIN,
             includeInsideWindow: false,
         );
+
         return $this->findPlacementFromSegments(
             orderedDays: $orderedDays,
             durationMinutes: $durationMinutes,
@@ -506,8 +762,8 @@ class ClassesSchedulingService
     }
 
     /**
-     * @param array<int> $days
-     * @param array<int, array<int, array{start:int,end:int}>> $groupBusy
+     * @param  array<int>  $days
+     * @param  array<int, array<int, array{start:int,end:int}>>  $groupBusy
      * @return array<int>
      */
     private function orderDaysForSpread(array $days, array $groupBusy): array
@@ -518,6 +774,7 @@ class ClassesSchedulingService
             if ($busyA !== $busyB) {
                 return $busyA <=> $busyB;
             }
+
             return $a <=> $b;
         });
 
@@ -525,7 +782,7 @@ class ClassesSchedulingService
     }
 
     /**
-     * @param array<int, array<int, array{start:int,end:int}>> $segmentsByDay
+     * @param  array<int, array<int, array{start:int,end:int}>>  $segmentsByDay
      * @return array<int, array<int, array{start:int,end:int}>>
      */
     private function filterSegmentsByWindow(
@@ -550,6 +807,7 @@ class ClassesSchedulingService
                     if ($insideEnd > $insideStart) {
                         $daySegments[] = ['start' => $insideStart, 'end' => $insideEnd];
                     }
+
                     continue;
                 }
 
@@ -574,10 +832,10 @@ class ClassesSchedulingService
     }
 
     /**
-     * @param array<int> $orderedDays
-     * @param array<int, array<int, array{start:int,end:int}>> $segmentsByDay
-     * @param array<int, array<int, array{start:int,end:int}>> $groupBusy
-     * @param array<int, array<int, array<int, array{start:int,end:int}>>> $teacherBusy
+     * @param  array<int>  $orderedDays
+     * @param  array<int, array<int, array{start:int,end:int}>>  $segmentsByDay
+     * @param  array<int, array<int, array{start:int,end:int}>>  $groupBusy
+     * @param  array<int, array<int, array<int, array{start:int,end:int}>>>  $teacherBusy
      * @return array<string, int|string>|null
      */
     private function findPlacementFromSegments(
@@ -639,6 +897,7 @@ class ClassesSchedulingService
                 'end' => $this->toMinutes((string) $row->end_time),
             ];
         }
+
         return $busy;
     }
 
@@ -647,10 +906,22 @@ class ClassesSchedulingService
      */
     private function loadTeacherBusyIntervals(int $schoolId, int $semesterId): array
     {
+        $semesterIds = $this->semesterIdsSharingTermCode($schoolId, $semesterId);
+
         $rows = ClassSession::query()
             ->join('class_groups', 'class_groups.id', '=', 'class_sessions.class_group_id')
             ->where('class_sessions.school_id', $schoolId)
-            ->where('class_groups.semester_id', $semesterId)
+            ->where(function ($q) use ($semesterIds): void {
+                $q->whereIn('class_sessions.semester_id', $semesterIds)
+                    ->orWhere(function ($q2) use ($semesterIds): void {
+                        $q2->whereNull('class_sessions.semester_id')
+                            ->whereIn('class_groups.semester_id', $semesterIds);
+                    })
+                    ->orWhere(function ($q2) use ($semesterIds): void {
+                        $q2->whereNull('class_groups.semester_id')
+                            ->whereIn('class_sessions.semester_id', $semesterIds);
+                    });
+            })
             ->whereNotNull('class_sessions.teacher_user_id')
             ->whereIn('class_sessions.status', ['draft', 'locked'])
             ->get([
@@ -684,10 +955,22 @@ class ClassesSchedulingService
      */
     private function loadTeacherLoads(int $schoolId, int $semesterId): array
     {
+        $semesterIds = $this->semesterIdsSharingTermCode($schoolId, $semesterId);
+
         $rows = ClassSession::query()
             ->join('class_groups', 'class_groups.id', '=', 'class_sessions.class_group_id')
             ->where('class_sessions.school_id', $schoolId)
-            ->where('class_groups.semester_id', $semesterId)
+            ->where(function ($q) use ($semesterIds): void {
+                $q->whereIn('class_sessions.semester_id', $semesterIds)
+                    ->orWhere(function ($q2) use ($semesterIds): void {
+                        $q2->whereNull('class_sessions.semester_id')
+                            ->whereIn('class_groups.semester_id', $semesterIds);
+                    })
+                    ->orWhere(function ($q2) use ($semesterIds): void {
+                        $q2->whereNull('class_groups.semester_id')
+                            ->whereIn('class_sessions.semester_id', $semesterIds);
+                    });
+            })
             ->whereNotNull('class_sessions.teacher_user_id')
             ->whereIn('class_sessions.status', ['draft', 'locked'])
             ->select('class_sessions.teacher_user_id')
@@ -704,7 +987,7 @@ class ClassesSchedulingService
     }
 
     /**
-     * @param array<int, array{start:int,end:int}> $intervals
+     * @param  array<int, array{start:int,end:int}>  $intervals
      */
     private function hasOverlap(array $intervals, int $start, int $end): bool
     {
@@ -713,11 +996,12 @@ class ClassesSchedulingService
                 return true;
             }
         }
+
         return false;
     }
 
     /**
-     * @param array<int, array<int, array{start:int,end:int}>> $busyByDay
+     * @param  array<int, array<int, array{start:int,end:int}>>  $busyByDay
      */
     private function pushInterval(array &$busyByDay, int $day, int $start, int $end): void
     {
@@ -730,6 +1014,7 @@ class ClassesSchedulingService
     private function toMinutes(string $time): int
     {
         [$h, $m, $s] = array_pad(explode(':', $time), 3, '0');
+
         return ((int) $h * 60) + (int) $m;
     }
 
@@ -737,6 +1022,7 @@ class ClassesSchedulingService
     {
         $h = intdiv($minutes, 60);
         $m = $minutes % 60;
+
         return sprintf('%02d:%02d:00', $h, $m);
     }
 
@@ -755,10 +1041,10 @@ class ClassesSchedulingService
     }
 
     /**
-     * @param array<int, array<string,mixed>> $requiredSessions
-     * @param array<int, array<int, array{start:int,end:int}>> $groupBusy
-     * @param array<int, array<int, array<int, array{start:int,end:int}>>> $teacherBusy
-     * @param array<int, int> $teacherLoads
+     * @param  array<int, array<string,mixed>>  $requiredSessions
+     * @param  array<int, array<int, array{start:int,end:int}>>  $groupBusy
+     * @param  array<int, array<int, array<int, array{start:int,end:int}>>>  $teacherBusy
+     * @param  array<int, int>  $teacherLoads
      * @return array<string,mixed>
      */
     private function generateInternal(
@@ -770,6 +1056,7 @@ class ClassesSchedulingService
         Collection $breaks,
         array $requiredSessions,
         int $runId,
+        int $scheduleSemesterId,
         array &$groupBusy,
         array &$teacherBusy,
         array &$teacherLoads,
@@ -780,19 +1067,33 @@ class ClassesSchedulingService
         $info = $requiredSessions['info'] ?? [];
         $segmentsByDay = $this->buildAvailableSegmentsByDay($profile, $breaks, $days);
 
+        // One teacher per (class group × subject): pick once before placement so lecture/lab slots
+        // do not alternate teachers when load-balancing shifts between iterations.
+        $teacherIdBySubjectId = [];
+        foreach (($requiredSessions['sessions'] ?? []) as $sessionSpec) {
+            $sid = (int) ($sessionSpec['subject_id'] ?? 0);
+            if ($sid <= 0 || array_key_exists($sid, $teacherIdBySubjectId)) {
+                continue;
+            }
+            $teacherIdBySubjectId[$sid] = $this->selectTeacherForSubject(
+                schoolId: $schoolId,
+                semesterId: $scheduleSemesterId,
+                subjectId: $sid,
+                teacherLoads: $teacherLoads,
+            )['teacher_id'];
+            if ($teacherIdBySubjectId[$sid] !== null) {
+                $teacherIdBySubjectId[$sid] = (int) $teacherIdBySubjectId[$sid];
+            }
+        }
+
         foreach (($requiredSessions['sessions'] ?? []) as $sessionSpec) {
             $subjectId = (int) $sessionSpec['subject_id'];
             $subjectCode = (string) $sessionSpec['subject_code'];
             $duration = (int) $sessionSpec['duration_minutes'];
             $sessionType = (string) $sessionSpec['session_type'];
 
-            $teacherChoice = $this->selectTeacherForSubject(
-                schoolId: $schoolId,
-                semesterId: (int) $classGroup->semester_id,
-                subjectId: $subjectId,
-                teacherLoads: $teacherLoads,
-            );
-            $teacherId = $teacherChoice['teacher_id'];
+            $teacherId = $teacherIdBySubjectId[$subjectId] ?? null;
+            $teacherId = $teacherId !== null ? (int) $teacherId : null;
             if ($teacherId === null) {
                 $unassignedTeacher[] = [
                     'subject_code' => $subjectCode,
@@ -819,11 +1120,13 @@ class ClassesSchedulingService
                         ? 'No available slot in class windows. Teacher remains TBA.'
                         : 'No available slot without teacher/class conflict.',
                 ];
+
                 continue;
             }
 
             $created = ClassSession::query()->create([
                 'school_id' => $schoolId,
+                'semester_id' => $scheduleSemesterId,
                 'class_group_id' => (int) $classGroup->id,
                 'subject_id' => $subjectId,
                 'session_type' => $sessionType,

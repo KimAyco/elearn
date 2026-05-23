@@ -3,26 +3,12 @@
 @section('title', 'Class Groups - Admin')
 
 @section('content')
-<div class="app-shell">
-    @include('tenant.partials.sidebar', ['active' => 'admin'])
+@include('tenant.partials.tenant-mock-ui')
+<div class="app-shell tenant-ui-mock">
+    @include('tenant.partials.sidebar', ['active' => 'admin', 'sidebarClass' => 'sidebar--edu-mock'])
 
     <div class="main-content">
-        <header class="topbar">
-            <div style="display:flex; align-items:center; gap:12px;">
-                <button class="hamburger" aria-label="Toggle menu">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
-                    </svg>
-                </button>
-                <span class="topbar-title">Class Groups</span>
-            </div>
-            <div class="topbar-right">
-                <div class="topbar-user">
-                    <div class="avatar">{{ strtoupper(substr(auth()->user()->full_name ?? 'U', 0, 1)) }}</div>
-                    <span>{{ auth()->user()->full_name ?? 'User' }}</span>
-                </div>
-            </div>
-        </header>
+        @include('tenant.partials.mock-topbar')
 
         <main class="page-body class-groups-page">
             <div class="page-header">
@@ -34,7 +20,7 @@
                     <span>Class Groups</span>
                 </div>
                 <h1>Class Groups</h1>
-                <p>Manage capacity and enrollment status for {{ $currentTermLabel ?? 'current semester' }}.</p>
+                <p>Manage capacity and enrollment for active class groups.</p>
             </div>
 
             @if (session('status'))
@@ -57,30 +43,29 @@
 
             <div class="class-groups-section">
                 <div class="class-groups-section-head">
-                    <h2 class="class-groups-section-title">Current Semester Class Groups</h2>
-                    <span class="badge blue">{{ $classGroupsCurrentTerm->count() }} groups</span>
+                    <h2 class="class-groups-section-title">Active Class Groups</h2>
+                    <span class="badge blue">{{ $classGroupsActive->count() }} groups</span>
                 </div>
                 <div class="class-groups-sort">
                     <span class="class-groups-sort-label">Sort by</span>
                     @php
                         $baseUrl = url('/tenant/admin/class-groups');
-                        $term = request('term_code') ? '&term_code=' . request('term_code') : '';
                     @endphp
-                    <a href="{{ $baseUrl }}?sort=name&dir={{ ($sortBy ?? '') === 'name' && ($sortDir ?? 'asc') === 'asc' ? 'desc' : 'asc' }}{{ $term }}" class="class-groups-sort-btn class-groups-sort-btn--name {{ ($sortBy ?? '') === 'name' ? 'active' : '' }}">
+                    <a href="{{ $baseUrl }}?sort=name&dir={{ ($sortBy ?? '') === 'name' && ($sortDir ?? 'asc') === 'asc' ? 'desc' : 'asc' }}" class="class-groups-sort-btn class-groups-sort-btn--name {{ ($sortBy ?? '') === 'name' ? 'active' : '' }}">
                         Name @if(($sortBy ?? '') === 'name') {{ ($sortDir ?? 'asc') === 'asc' ? '↑' : '↓' }} @endif
                     </a>
-                    <a href="{{ $baseUrl }}?sort=program&dir={{ ($sortBy ?? '') === 'program' && ($sortDir ?? 'asc') === 'asc' ? 'desc' : 'asc' }}{{ $term }}" class="class-groups-sort-btn class-groups-sort-btn--program {{ ($sortBy ?? '') === 'program' ? 'active' : '' }}">
+                    <a href="{{ $baseUrl }}?sort=program&dir={{ ($sortBy ?? '') === 'program' && ($sortDir ?? 'asc') === 'asc' ? 'desc' : 'asc' }}" class="class-groups-sort-btn class-groups-sort-btn--program {{ ($sortBy ?? '') === 'program' ? 'active' : '' }}">
                         Program @if(($sortBy ?? '') === 'program') {{ ($sortDir ?? 'asc') === 'asc' ? '↑' : '↓' }} @endif
                     </a>
-                    <a href="{{ $baseUrl }}?sort=year&dir={{ ($sortBy ?? '') === 'year' && ($sortDir ?? 'asc') === 'asc' ? 'desc' : 'asc' }}{{ $term }}" class="class-groups-sort-btn class-groups-sort-btn--year {{ ($sortBy ?? '') === 'year' ? 'active' : '' }}">
+                    <a href="{{ $baseUrl }}?sort=year&dir={{ ($sortBy ?? '') === 'year' && ($sortDir ?? 'asc') === 'asc' ? 'desc' : 'asc' }}" class="class-groups-sort-btn class-groups-sort-btn--year {{ ($sortBy ?? '') === 'year' ? 'active' : '' }}">
                         Year @if(($sortBy ?? '') === 'year') {{ ($sortDir ?? 'asc') === 'asc' ? '↑' : '↓' }} @endif
                     </a>
-                    <a href="{{ $baseUrl }}?sort=sessions&dir={{ ($sortBy ?? '') === 'sessions' && ($sortDir ?? 'asc') === 'asc' ? 'desc' : 'asc' }}{{ $term }}" class="class-groups-sort-btn class-groups-sort-btn--sessions {{ ($sortBy ?? '') === 'sessions' ? 'active' : '' }}">
+                    <a href="{{ $baseUrl }}?sort=sessions&dir={{ ($sortBy ?? '') === 'sessions' && ($sortDir ?? 'asc') === 'asc' ? 'desc' : 'asc' }}" class="class-groups-sort-btn class-groups-sort-btn--sessions {{ ($sortBy ?? '') === 'sessions' ? 'active' : '' }}">
                         Sessions @if(($sortBy ?? '') === 'sessions') {{ ($sortDir ?? 'asc') === 'asc' ? '↑' : '↓' }} @endif
                     </a>
                 </div>
                 <div class="class-groups-grid">
-                    @forelse($classGroupsCurrentTerm as $g)
+                    @forelse($classGroupsActive as $g)
                         <div class="class-group-card">
                             <div class="class-group-card-accent"></div>
                             <div class="class-group-card-header">
@@ -106,9 +91,13 @@
                                 </div>
                                 <button class="btn sm primary class-group-card-submit" type="submit">Save</button>
                             </form>
+                            <form method="post" action="{{ url('/tenant/admin/classes/groups/' . $g->id . '/archive') }}" class="class-group-card-form" style="margin-top:8px;" onsubmit="return confirm('Archive this class group? It will be hidden from admin lists and schedule generation.');">
+                                @csrf
+                                <button class="btn sm danger class-group-card-submit" type="submit">Archive (deactivate)</button>
+                            </form>
                         </div>
                     @empty
-                        <div class="class-groups-empty">No class groups for {{ $currentTermLabel ?? 'current semester' }}.</div>
+                        <div class="class-groups-empty">No active class groups yet. Create one from Admin → Classes → Group Builder.</div>
                     @endforelse
                 </div>
             </div>

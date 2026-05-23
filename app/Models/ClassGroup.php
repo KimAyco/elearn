@@ -56,4 +56,9 @@ class ClassGroup extends Model
     {
         return $this->hasMany(ClassGroupStudent::class);
     }
+
+    public function attendanceSessions(): HasMany
+    {
+        return $this->hasMany(LmsAttendanceSession::class);
+    }
 }

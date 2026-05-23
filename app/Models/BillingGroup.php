@@ -13,9 +13,13 @@ class BillingGroup extends Model
 
     protected $fillable = [
         'school_id',
+        'semester_id',
         'name',
         'program_id',
         'year_level',
+        'scope_type',
+        'applicant_type_scope',
+        'billing_frequency',
         'status',
         'created_by_user_id',
     ];
@@ -28,6 +32,11 @@ class BillingGroup extends Model
     public function program(): BelongsTo
     {
         return $this->belongsTo(Program::class);
+    }
+
+    public function semester(): BelongsTo
+    {
+        return $this->belongsTo(Semester::class);
     }
 
     public function createdBy(): BelongsTo

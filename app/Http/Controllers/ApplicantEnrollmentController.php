@@ -6,8 +6,11 @@ use App\Models\Billing;
 use App\Models\ClassGroup;
 use App\Models\ClassSession;
 use App\Models\Enrollment;
+use App\Models\FinanceSetting;
 use App\Models\Payment;
 use App\Models\Program;
+use App\Models\RegistrarDocumentRequest;
+use App\Models\RegistrarDocumentType;
 use App\Models\School;
 use App\Models\Section;
 use App\Models\Semester;
@@ -15,18 +18,17 @@ use App\Models\Subject;
 use App\Models\SubjectOffering;
 use App\Models\User;
 use App\Models\UserRole;
-use App\Models\FinanceSetting;
 use App\Services\AuditLogService;
 use App\Services\PayMongoService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Str;
-use Stripe\Stripe;
+use Illuminate\Support\Facades\Log;
 use Stripe\Checkout\Session as StripeSession;
+use Stripe\Stripe;
 
 class ApplicantEnrollmentController extends Controller
 {
@@ -50,7 +52,7 @@ class ApplicantEnrollmentController extends Controller
         }
 
         return view('public.enroll.step1', [
-            'school'   => $school,
+            'school' => $school,
         ]);
     }
 
@@ -69,25 +71,41 @@ class ApplicantEnrollmentController extends Controller
         }
 
         $payload = $request->validate([
-            'full_name'     => ['required', 'string', 'max:120'],
-            'birth_date'    => ['required', 'date', 'before:today'],
-            'gender'        => ['required', 'in:male,female,other'],
-            'email'         => ['required', 'email', 'max:190', 'unique:users,email'],
-            'phone'         => ['nullable', 'string', 'max:30'],
-            'address'       => ['nullable', 'string', 'max:500'],
-            'password'      => ['required', 'string', 'min:8', 'confirmed'],
+            'first_name' => ['required', 'string', 'max:60'],
+            'middle_name' => ['nullable', 'string', 'max:60'],
+            'last_name' => ['required', 'string', 'max:60'],
+            'suffix' => ['nullable', 'string', 'max:20'],
+            'birth_date' => ['required', 'date', 'before:today'],
+            'gender' => ['required', 'in:male,female,other'],
+            'applicant_type' => ['required', 'in:new_applicant,transferee'],
+            'email' => ['required', 'email', 'max:190', 'unique:users,email'],
+            'phone' => ['nullable', 'string', 'max:30'],
+            'address' => ['nullable', 'string', 'max:500'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
         ]);
+
+        $firstName = trim((string) $payload['first_name']);
+        $middleName = trim((string) ($payload['middle_name'] ?? ''));
+        $lastName = trim((string) $payload['last_name']);
+        $suffix = trim((string) ($payload['suffix'] ?? ''));
+        $nameParts = array_values(array_filter([$firstName, $middleName, $lastName, $suffix], fn (string $v): bool => $v !== ''));
+        $fullName = trim(implode(' ', $nameParts));
 
         // Store applicant data in session
         $request->session()->put('enrollment_applicant', [
-            'school_id'   => $school->id,
+            'school_id' => $school->id,
             'school_code' => $school->school_code,
-            'full_name'   => $payload['full_name'],
-            'birth_date'  => $payload['birth_date'],
-            'gender'      => $payload['gender'],
-            'email'       => $payload['email'],
-            'phone'       => $payload['phone'] ?? null,
-            'address'     => $payload['address'] ?? null,
+            'first_name' => $firstName,
+            'middle_name' => $middleName !== '' ? $middleName : null,
+            'last_name' => $lastName,
+            'suffix' => $suffix !== '' ? $suffix : null,
+            'full_name' => $fullName,
+            'birth_date' => $payload['birth_date'],
+            'gender' => $payload['gender'],
+            'applicant_type' => $payload['applicant_type'],
+            'email' => $payload['email'],
+            'phone' => $payload['phone'] ?? null,
+            'address' => $payload['address'] ?? null,
             'password_hash' => Hash::make($payload['password']),
         ]);
 
@@ -99,7 +117,7 @@ class ApplicantEnrollmentController extends Controller
         ]);
         $request->session()->forget('enrollment_email_verified');
 
-        $this->sendBrevoVerification($payload['email'], $payload['full_name'], $code);
+        $this->sendBrevoVerification($school, $payload['email'], $fullName, $code);
 
         return redirect()->route('enroll.verify', ['school_code' => $school->school_code])->with('status', 'We sent a verification code to your email.');
     }
@@ -173,6 +191,12 @@ class ApplicantEnrollmentController extends Controller
             isFirstTimeStudent: true,
         );
         $enrollmentFee = (float) ($feeBreakdown['enrollment_fee'] ?? 0.0);
+        $applicantType = (string) ($applicant['applicant_type'] ?? 'new_applicant');
+        $enrollmentRequirements = $this->resolveEnrollmentRequirements((int) $school->id, $applicantType);
+        $financeSetting = FinanceSetting::query()->firstOrCreate(
+            ['school_id' => (int) $school->id],
+            ['auto_approve_payments' => false],
+        );
 
         return view('public.enroll.step4', [
             'school' => $school,
@@ -184,6 +208,10 @@ class ApplicantEnrollmentController extends Controller
             'feeSourceLabel' => (string) ($feeBreakdown['source_label'] ?? 'Enrollment Fee Setting'),
             'tuitionSubjectItems' => [],
             'selectedScheduleOptions' => [],
+            'applicantType' => $applicantType,
+            'enrollmentRequirements' => $enrollmentRequirements,
+            'uploadedRequirementDocs' => (array) session('enrollment_uploaded_requirement_docs', []),
+            'financeSetting' => $financeSetting,
         ]);
     }
 
@@ -207,7 +235,7 @@ class ApplicantEnrollmentController extends Controller
         }
 
         $request->validate([
-            'payment_method' => ['required', 'in:gcash,paymaya'],
+            'payment_method' => ['required', 'in:gcash,paymaya,manual_receipt'],
             'terms_accepted' => ['required', 'accepted'],
         ]);
         $paymentMethod = (string) $request->input('payment_method');
@@ -231,6 +259,91 @@ class ApplicantEnrollmentController extends Controller
         );
         $totalFee = (float) ($feeBreakdown['enrollment_fee'] ?? 0.0);
 
+        if ($paymentMethod === 'manual_receipt') {
+            $manualPayload = $request->validate([
+                'amount' => ['required', 'numeric', 'min:0.01'],
+                'pay_from' => ['required', 'string', 'max:120'],
+                'reference_no' => ['required', 'string', 'max:80'],
+                'receipt_image' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:4096'],
+            ]);
+
+            $financeSetting = FinanceSetting::query()->firstOrCreate(
+                ['school_id' => (int) $school->id],
+                ['auto_approve_payments' => false],
+            );
+            $allowedChannels = collect($financeSetting->manual_payment_channels ?? [])
+                ->filter(fn ($v) => is_string($v) && trim($v) !== '')
+                ->map(fn ($v) => trim((string) $v))
+                ->values()
+                ->all();
+            if ($allowedChannels === []) {
+                return back()->withErrors([
+                    'pay_from' => 'Manual payment channels are not configured yet. Please contact the cashier first.',
+                ])->withInput();
+            }
+            if (! in_array((string) $manualPayload['pay_from'], $allowedChannels, true)) {
+                return back()->withErrors([
+                    'pay_from' => 'Invalid payment channel selected. Please choose one of the allowed options.',
+                ])->withInput();
+            }
+
+            $submittedAmount = (float) $manualPayload['amount'];
+            if (abs($submittedAmount - $totalFee) > 0.01) {
+                return back()->withErrors([
+                    'amount' => 'Manual payment amount must match the enrollment fee of PHP '.number_format($totalFee, 2).'.',
+                ])->withInput();
+            }
+
+            $passwordHash = (string) ($applicant['password_hash'] ?? '');
+            if ($passwordHash === '') {
+                return redirect()->route('enroll.step1', ['school_code' => $school->school_code])
+                    ->with('error', 'Your session expired. Please restart enrollment.');
+            }
+
+            $manualReceiptPath = $request->file('receipt_image')?->store(
+                'payments/applicant-manual-receipts/'.(int) $school->id,
+                'public'
+            );
+
+            $transactionId = (string) $manualPayload['reference_no'];
+            $this->finalizeEnrollment(
+                school: $school,
+                semester: $semester,
+                applicant: $applicant,
+                totalFee: $totalFee,
+                passwordHash: $passwordHash,
+                paymentMethod: 'manual_receipt',
+                transactionId: $transactionId,
+                paymentMeta: [
+                    'pay_from' => (string) $manualPayload['pay_from'],
+                    'manual_receipt_path' => $manualReceiptPath,
+                    'force_cashier_review' => true,
+                ],
+            );
+
+            $request->session()->forget([
+                'enrollment_applicant',
+                'enrollment_selected_courses',
+                'enrollment_selected_subject_offering_ids',
+                'enrollment_schedule_options',
+                'enrollment_total_fee',
+                'enrollment_password_hash',
+                'enrollment_email_verification',
+                'enrollment_email_verified',
+                'enrollment_uploaded_requirement_docs',
+            ]);
+
+            return redirect()->route('enroll.success', ['school_code' => $school->school_code])
+                ->with('mock_payment', [
+                    'transaction_id' => $transactionId,
+                    'method' => 'Manual Receipt ('.(string) $manualPayload['pay_from'].')',
+                    'status' => 'Submitted',
+                    'paid_at' => now()->format('Y-m-d H:i:s'),
+                    'amount' => $totalFee,
+                ])
+                ->with('status', 'Manual receipt submitted. Await cashier verification before registrar activation.');
+        }
+
         return redirect()->route('enroll.step4', ['school_code' => $school->school_code])
             ->with('info', 'Please use the Pay with GCash or Pay with Maya button to complete payment via PayMongo.');
     }
@@ -246,6 +359,7 @@ class ApplicantEnrollmentController extends Controller
             return redirect()->route('enroll.step1', ['school_code' => $school->school_code]);
         }
         $ver = session('enrollment_email_verification') ?? [];
+
         return view('public.enroll.verify-email', [
             'school' => $school,
             'applicant' => $applicant,
@@ -279,6 +393,7 @@ class ApplicantEnrollmentController extends Controller
             return back()->withErrors(['code' => 'Invalid code.'])->withInput();
         }
         $request->session()->put('enrollment_email_verified', true);
+
         return redirect()->route('enroll.step4', ['school_code' => $school->school_code])->with('status', 'Email verified. You can proceed.');
     }
 
@@ -298,31 +413,51 @@ class ApplicantEnrollmentController extends Controller
             'code' => $code,
             'expires_at' => now()->addMinutes(10)->timestamp,
         ]);
-        $this->sendBrevoVerification($applicant['email'], $applicant['full_name'], $code);
+        $this->sendBrevoVerification($school, $applicant['email'], $applicant['full_name'], $code);
+
         return back()->with('status', 'A new code was sent to your email.');
     }
 
-    private function sendBrevoVerification(string $email, string $name, string $code): void
+    private function sendBrevoVerification(School $school, string $email, string $name, string $code): void
     {
-        $apiKey = (string) env('BREVO_API_KEY', '');
+        $apiKey = (string) config('services.brevo.api_key', '');
         if ($apiKey === '') {
             return;
         }
-        $senderEmail = (string) env('BREVO_SENDER_EMAIL', 'no-reply@example.com');
-        $senderName = (string) env('BREVO_SENDER_NAME', 'Enrollment Desk');
-        $subject = 'Your Enrollment Email Verification Code';
-        $text = "Hello {$name},\n\nYour verification code is {$code}.\nThis code will expire in 10 minutes.";
+        $senderEmail = (string) config('services.brevo.sender_email', 'no-reply@example.com');
+        $senderName = (string) config('services.brevo.sender_name', 'Enrollment Desk');
+        $subject = $school->name.' - Enrollment Email Verification Code';
+        $verificationUrl = route('enroll.verify', ['school_code' => $school->school_code]);
+        $text = "Hello {$name},\n\n"
+            ."Your verification code for {$school->name} is {$code}.\n"
+            ."This code will expire in 10 minutes.\n\n"
+            ."Verify here: {$verificationUrl}\n\n"
+            .'If you did not request this, you can safely ignore this email.';
+        $html = view('emails.enrollment-verification', [
+            'school' => $school,
+            'name' => $name,
+            'code' => $code,
+            'verificationUrl' => $verificationUrl,
+            'expiresInMinutes' => 10,
+        ])->render();
         $payload = [
             'sender' => ['email' => $senderEmail, 'name' => $senderName],
             'to' => [['email' => $email, 'name' => $name]],
             'subject' => $subject,
             'textContent' => $text,
+            'htmlContent' => $html,
         ];
         try {
             Http::withHeaders(['api-key' => $apiKey])->post('https://api.brevo.com/v3/smtp/email', $payload);
         } catch (\Throwable $e) {
+            Log::warning('Failed to send enrollment verification email.', [
+                'school_id' => (int) $school->id,
+                'email' => $email,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
+
     /**
      * Initiate Stripe Payment Session
      */
@@ -332,15 +467,15 @@ class ApplicantEnrollmentController extends Controller
         $email = $applicant['email'] ?? null;
         $fullName = $applicant['full_name'] ?? null;
 
-        Stripe::setApiKey(env('STRIPE_SECRET'));
+        Stripe::setApiKey((string) config('services.stripe.secret'));
 
         $productData = [
-            'name' => 'Enrollment Fee — ' . $school->name,
+            'name' => 'Enrollment Fee — '.$school->name,
             'description' => 'Initial payment for school enrollment verification.',
         ];
 
         // Use school logo if available
-        if (!empty($school->logo_url)) {
+        if (! empty($school->logo_url)) {
             $productData['images'] = [$school->logo_url];
         }
 
@@ -356,7 +491,7 @@ class ApplicantEnrollmentController extends Controller
                 'quantity' => 1,
             ]],
             'mode' => 'payment',
-            'success_url' => route('enroll.stripe.success', ['school_code' => $school->school_code]) . '?session_id={CHECKOUT_SESSION_ID}',
+            'success_url' => route('enroll.stripe.success', ['school_code' => $school->school_code]).'?session_id={CHECKOUT_SESSION_ID}',
             'cancel_url' => route('enroll.step4', ['school_code' => $school->school_code]),
         ]);
 
@@ -383,11 +518,11 @@ class ApplicantEnrollmentController extends Controller
         }
 
         $sessionId = $request->query('session_id');
-        if (!$sessionId) {
+        if (! $sessionId) {
             return redirect()->route('enroll.step4', ['school_code' => $school_code])->with('error', 'Invalid payment session.');
         }
 
-        Stripe::setApiKey(env('STRIPE_SECRET'));
+        Stripe::setApiKey((string) config('services.stripe.secret'));
         $session = StripeSession::retrieve($sessionId);
 
         if ($session->payment_status !== 'paid') {
@@ -395,6 +530,10 @@ class ApplicantEnrollmentController extends Controller
         }
 
         $semester = $this->resolveEnrollmentSemester((int) $school->id);
+        if ($semester === null) {
+            return redirect()->route('enroll.step4', ['school_code' => $school->school_code])
+                ->withErrors(['error' => 'No semester is currently available for enrollment.']);
+        }
         $feeBreakdown = $this->resolveEnrollmentFeeBreakdown(
             schoolId: (int) $school->id,
             semesterId: (int) $semester->id,
@@ -406,7 +545,7 @@ class ApplicantEnrollmentController extends Controller
 
         $this->finalizeEnrollment($school, $semester, $applicant, $totalFee, $passwordHash, 'stripe', $session->payment_intent);
 
-        $request->session()->forget(['enrollment_applicant', 'enrollment_courses', 'enrollment_schedule_choices']);
+        $request->session()->forget(['enrollment_applicant', 'enrollment_courses', 'enrollment_schedule_choices', 'enrollment_uploaded_requirement_docs']);
 
         return redirect()
             ->route('enroll.success', ['school_code' => $school->school_code])
@@ -468,11 +607,11 @@ class ApplicantEnrollmentController extends Controller
         $rawPhone = $applicant['phone'] ?? '09171234567';
         $phoneDigits = preg_replace('/\D/', '', $rawPhone);
         if (strlen($phoneDigits) === 10 && str_starts_with($phoneDigits, '9')) {
-            $phone = '+63' . $phoneDigits;
+            $phone = '+63'.$phoneDigits;
         } elseif (strlen($phoneDigits) === 11 && str_starts_with($phoneDigits, '09')) {
-            $phone = '+63' . substr($phoneDigits, 1);
+            $phone = '+63'.substr($phoneDigits, 1);
         } elseif (strlen($phoneDigits) === 12 && str_starts_with($phoneDigits, '63')) {
-            $phone = '+' . $phoneDigits;
+            $phone = '+'.$phoneDigits;
         } else {
             $phone = '+639171234567';
         }
@@ -481,7 +620,7 @@ class ApplicantEnrollmentController extends Controller
 
         try {
             $amountCentavos = (int) round($totalFee * 100);
-            $description = 'Enrollment Fee — ' . $school->name;
+            $description = 'Enrollment Fee — '.$school->name;
 
             $intentResp = $this->payMongoService->createPaymentIntent($amountCentavos, $description);
             $intentId = $intentResp['data']['id'] ?? null;
@@ -489,8 +628,8 @@ class ApplicantEnrollmentController extends Controller
                 throw new \RuntimeException('PayMongo did not return a payment intent ID.');
             }
 
-            $request->session()->put('paymongo_enrollment_intent_' . (int) $school->id, $intentId);
-            $request->session()->put('paymongo_enrollment_wallet_' . (int) $school->id, $wallet);
+            $request->session()->put('paymongo_enrollment_intent_'.(int) $school->id, $intentId);
+            $request->session()->put('paymongo_enrollment_wallet_'.(int) $school->id, $wallet);
 
             $pmResp = $this->payMongoService->createEwalletPaymentMethod($wallet, $name, $email, $phone);
             $pmId = $pmResp['data']['id'] ?? null;
@@ -503,14 +642,15 @@ class ApplicantEnrollmentController extends Controller
             $status = $attrs['status'] ?? '';
 
             if ($status === 'succeeded') {
-                $request->session()->forget('paymongo_enrollment_intent_' . (int) $school->id);
+                $request->session()->forget('paymongo_enrollment_intent_'.(int) $school->id);
                 $passwordHash = $applicant['password_hash'] ?? null;
                 if ($passwordHash === null && isset($applicant['password']) && is_string($applicant['password']) && $applicant['password'] !== '') {
                     $passwordHash = Hash::make($applicant['password']);
                 }
                 if ($passwordHash) {
                     $this->finalizeEnrollment($school, $semester, $applicant, $totalFee, $passwordHash, $wallet, $intentId);
-                    $request->session()->forget(['enrollment_applicant', 'enrollment_courses', 'enrollment_schedule_choices']);
+                    $request->session()->forget(['enrollment_applicant', 'enrollment_courses', 'enrollment_schedule_choices', 'enrollment_uploaded_requirement_docs']);
+
                     return redirect()
                         ->route('enroll.success', ['school_code' => $school->school_code])
                         ->with('mock_payment', [
@@ -529,11 +669,12 @@ class ApplicantEnrollmentController extends Controller
                 return redirect()->away($redirectUrl);
             }
 
-            throw new \RuntimeException('No redirect URL from PayMongo. Status: ' . $status);
+            throw new \RuntimeException('No redirect URL from PayMongo. Status: '.$status);
         } catch (\Throwable $e) {
             report($e);
+
             return redirect()->route('enroll.step4', ['school_code' => $school->school_code])
-                ->withErrors(['error' => 'Payment gateway error: ' . $e->getMessage()]);
+                ->withErrors(['error' => 'Payment gateway error: '.$e->getMessage()]);
         }
     }
 
@@ -556,7 +697,7 @@ class ApplicantEnrollmentController extends Controller
             return redirect()->route('enroll.step1', ['school_code' => $school->school_code]);
         }
 
-        $intentId = $request->session()->get('paymongo_enrollment_intent_' . (int) $school->id);
+        $intentId = $request->session()->get('paymongo_enrollment_intent_'.(int) $school->id);
         if (! $intentId) {
             return redirect()->route('enroll.step4', ['school_code' => $school_code])
                 ->with('info', 'If you already paid, your enrollment is being processed.');
@@ -568,6 +709,10 @@ class ApplicantEnrollmentController extends Controller
             $status = $intent['data']['attributes']['status'] ?? '';
             if ($status === 'succeeded') {
                 $semester = $this->resolveEnrollmentSemester((int) $school->id);
+                if ($semester === null) {
+                    return redirect()->route('enroll.step4', ['school_code' => $school->school_code])
+                        ->withErrors(['error' => 'No semester is currently available for enrollment.']);
+                }
                 $feeBreakdown = $this->resolveEnrollmentFeeBreakdown(
                     schoolId: (int) $school->id,
                     semesterId: (int) $semester->id,
@@ -580,16 +725,16 @@ class ApplicantEnrollmentController extends Controller
                     $passwordHash = Hash::make($applicant['password']);
                 }
                 if ($passwordHash) {
-                    $paymentMethod = (string) $request->session()->get('paymongo_enrollment_wallet_' . (int) $school->id, 'gcash');
+                    $paymentMethod = (string) $request->session()->get('paymongo_enrollment_wallet_'.(int) $school->id, 'gcash');
                     $this->finalizeEnrollment($school, $semester, $applicant, $totalFee, $passwordHash, $paymentMethod, $intentId);
                 }
             }
         } finally {
-            $request->session()->forget('paymongo_enrollment_intent_' . (int) $school->id);
-            $request->session()->forget('paymongo_enrollment_wallet_' . (int) $school->id);
+            $request->session()->forget('paymongo_enrollment_intent_'.(int) $school->id);
+            $request->session()->forget('paymongo_enrollment_wallet_'.(int) $school->id);
         }
 
-        $request->session()->forget(['enrollment_applicant', 'enrollment_courses', 'enrollment_schedule_choices']);
+        $request->session()->forget(['enrollment_applicant', 'enrollment_courses', 'enrollment_schedule_choices', 'enrollment_uploaded_requirement_docs']);
 
         return redirect()
             ->route('enroll.success', ['school_code' => $school->school_code])
@@ -606,34 +751,44 @@ class ApplicantEnrollmentController extends Controller
     /**
      * Finalize Enrollment (Create user, billing, payment records)
      */
-    private function finalizeEnrollment(School $school, Semester $semester, array $applicant, float $totalFee, string $passwordHash, string $paymentMethod, ?string $transactionId = null): void
-    {
+    private function finalizeEnrollment(
+        School $school,
+        Semester $semester,
+        array $applicant,
+        float $totalFee,
+        string $passwordHash,
+        string $paymentMethod,
+        ?string $transactionId = null,
+        array $paymentMeta = [],
+    ): void {
         $financeSetting = FinanceSetting::query()->firstOrCreate(
             ['school_id' => (int) $school->id],
             ['auto_approve_payments' => false],
         );
         $autoApprove = (bool) $financeSetting->auto_approve_payments;
 
-        DB::transaction(function () use ($school, $semester, $applicant, $totalFee, $passwordHash, $paymentMethod, $transactionId, $autoApprove): void {
+        $uploadedRequirementDocs = (array) session('enrollment_uploaded_requirement_docs', []);
+        DB::transaction(function () use ($school, $semester, $applicant, $totalFee, $passwordHash, $paymentMethod, $transactionId, $paymentMeta, $autoApprove, $uploadedRequirementDocs): void {
             $user = User::query()->create([
-                'full_name'    => $applicant['full_name'],
-                'email'        => $applicant['email'],
-                'password_hash'=> $passwordHash,
-                'birth_date'   => $applicant['birth_date'],
-                'gender'       => $applicant['gender'],
-                'phone'        => $applicant['phone'] ?? null,
-                'address'      => $applicant['address'] ?? null,
-                'status'       => 'disabled',
+                'full_name' => $applicant['full_name'],
+                'email' => $applicant['email'],
+                'password_hash' => $passwordHash,
+                'birth_date' => $applicant['birth_date'],
+                'gender' => $applicant['gender'],
+                'phone' => $applicant['phone'] ?? null,
+                'address' => $applicant['address'] ?? null,
+                'status' => 'disabled',
+                'applicant_type' => (string) ($applicant['applicant_type'] ?? 'new_applicant'),
             ]);
 
             $studentRoleId = DB::table('roles')->where('code', 'student')->value('id');
             if ($studentRoleId !== null) {
                 UserRole::query()->create([
-                    'user_id'       => $user->id,
-                    'school_id'     => $school->id,
-                    'role_id'       => $studentRoleId,
-                    'is_active'     => true,
-                    'assigned_at'   => now(),
+                    'user_id' => $user->id,
+                    'school_id' => $school->id,
+                    'role_id' => $studentRoleId,
+                    'is_active' => true,
+                    'assigned_at' => now(),
                 ]);
             }
 
@@ -649,7 +804,8 @@ class ApplicantEnrollmentController extends Controller
             }
 
             $isStripe = ($paymentMethod === 'stripe');
-            $shouldVerify = ($isStripe && $autoApprove);
+            $isManualReceipt = ($paymentMethod === 'manual_receipt');
+            $shouldVerify = ($isStripe && $autoApprove && ! $isManualReceipt);
 
             $billing = Billing::query()->create([
                 'school_id' => (int) $school->id,
@@ -671,23 +827,47 @@ class ApplicantEnrollmentController extends Controller
                 'billing_id' => (int) $billing->id,
                 'student_user_id' => (int) $user->id,
                 'amount' => $totalFee,
+                'payment_method' => $paymentMethod,
+                'pay_from' => $paymentMeta['pay_from'] ?? null,
+                'manual_receipt_path' => $paymentMeta['manual_receipt_path'] ?? null,
+                'force_cashier_review' => (bool) ($paymentMeta['force_cashier_review'] ?? false),
                 'status' => $shouldVerify ? 'verified' : 'submitted',
                 'submitted_at' => now(),
                 'verified_at' => $shouldVerify ? now() : null,
                 'verified_by_finance_user_id' => $shouldVerify ? $financeUserId : null,
-                'remarks' => 'Enrollment fee payment from applicant enrollment flow. Method: ' . $paymentMethod,
+                'remarks' => 'Enrollment fee payment from applicant enrollment flow. Method: '.$paymentMethod,
                 'reference_no' => $transactionId,
             ]);
+
+            foreach ($uploadedRequirementDocs as $doc) {
+                $documentType = (string) ($doc['document_type'] ?? '');
+                $documentPath = (string) ($doc['document_path'] ?? '');
+                if ($documentType === '' || $documentPath === '') {
+                    continue;
+                }
+
+                RegistrarDocumentRequest::query()->create([
+                    'school_id' => (int) $school->id,
+                    'student_user_id' => (int) $user->id,
+                    'semester_id' => (int) $semester->id,
+                    'document_type' => $documentType,
+                    'document_type_label' => null,
+                    'student_notes' => 'Submitted during transferee enrollment.',
+                    'status' => 'submitted',
+                    'document_path' => $documentPath,
+                    'document_original_name' => (string) ($doc['document_original_name'] ?? basename($documentPath)),
+                ]);
+            }
 
             $this->auditLogService->log(
                 action: 'applicant.enrollment.created',
                 entityType: 'user',
                 entityId: (int) $user->id,
                 metadata: [
-                    'school_id'   => $school->id,
+                    'school_id' => $school->id,
                     'school_code' => $school->school_code,
-                    'email'       => $user->email,
-                    'courses'     => 0,
+                    'email' => $user->email,
+                    'courses' => 0,
                     'payment_method' => $paymentMethod,
                     'transaction_id' => $transactionId,
                     'auto_approved' => $shouldVerify,
@@ -809,15 +989,105 @@ class ApplicantEnrollmentController extends Controller
     }
 
     /**
+     * @return array<int, array{label:string,description:?string,applicant_type:string}>
+     */
+    private function resolveEnrollmentRequirements(int $schoolId, string $applicantType): array
+    {
+        $normalizedType = in_array($applicantType, ['new_applicant', 'transferee'], true)
+            ? $applicantType
+            : 'new_applicant';
+
+        return RegistrarDocumentType::query()
+            ->where('school_id', $schoolId)
+            ->where('is_active', true)
+            ->where('used_for_enrollment', true)
+            ->where(function ($query) use ($normalizedType): void {
+                $query->where('applicant_type', 'all')
+                    ->orWhere('applicant_type', $normalizedType);
+            })
+            ->orderBy('sort_order')
+            ->orderBy('label')
+            ->get(['id', 'code', 'label', 'description', 'applicant_type'])
+            ->map(fn (RegistrarDocumentType $row): array => [
+                'id' => (int) $row->id,
+                'code' => (string) $row->code,
+                'label' => (string) $row->label,
+                'description' => $row->description ? (string) $row->description : null,
+                'applicant_type' => (string) $row->applicant_type,
+            ])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @return array<int, array{document_type:string,document_original_name:string,document_path:string}>
+     */
+    private function persistEnrollmentRequirementUploads(Request $request, int $schoolId, string $applicantType): array
+    {
+        if ($applicantType !== 'transferee') {
+            return [];
+        }
+
+        $requirements = $this->resolveEnrollmentRequirements($schoolId, 'transferee');
+        if ($requirements === []) {
+            return [];
+        }
+
+        $rules = [];
+        $messages = [];
+        foreach ($requirements as $requirement) {
+            $requirementId = (int) ($requirement['id'] ?? 0);
+            if ($requirementId <= 0) {
+                continue;
+            }
+            $field = 'requirement_files.'.$requirementId;
+            $rules[$field] = ['required', 'file', 'max:'.(int) config('uploads.document_upload_max_kb'), 'mimes:pdf,jpg,jpeg,png,doc,docx'];
+            $messages[$field.'.required'] = ((string) ($requirement['label'] ?? 'Requirement')).' file is required for transferees.';
+        }
+
+        if ($rules === []) {
+            return [];
+        }
+
+        $validated = $request->validate($rules, $messages);
+        $uploaded = [];
+
+        foreach ($requirements as $requirement) {
+            $requirementId = (int) ($requirement['id'] ?? 0);
+            if ($requirementId <= 0) {
+                continue;
+            }
+
+            $file = data_get($validated, 'requirement_files.'.$requirementId);
+            if ($file === null || ! method_exists($file, 'store')) {
+                continue;
+            }
+
+            $path = $file->store('enrollment_requirements/'.$schoolId.'/pending', 'local');
+            $uploaded[] = [
+                'document_type' => (string) ($requirement['code'] ?? ''),
+                'document_original_name' => (string) $file->getClientOriginalName(),
+                'document_path' => (string) $path,
+            ];
+        }
+
+        return $uploaded;
+    }
+
+    /**
      * Build selectable schedule options by subject for a specific program/year/semester.
      *
      * @return array<int, array<string, mixed>>
      */
     private function buildSubjectScheduleRows(int $schoolId, int $semesterId, int $programId, int $yearLevel): array
     {
+        $termSemesterIds = Semester::idsForSameTermSlot($schoolId, $semesterId);
+
         $classGroups = ClassGroup::query()
             ->where('school_id', $schoolId)
-            ->where('semester_id', $semesterId)
+            ->where(function ($q) use ($termSemesterIds): void {
+                $q->whereNull('semester_id')->orWhereIn('semester_id', $termSemesterIds);
+            })
             ->where('program_id', $programId)
             ->where('year_level', $yearLevel)
             ->where('status', '!=', 'archived')
@@ -835,6 +1105,7 @@ class ApplicantEnrollmentController extends Controller
             ->with(['subject:id,code,title,units', 'teacher:id,full_name'])
             ->where('school_id', $schoolId)
             ->whereIn('class_group_id', $classGroupIds)
+            ->where('semester_id', $semesterId)
             ->whereIn('status', ['draft', 'locked'])
             ->orderBy('subject_id')
             ->orderBy('class_group_id')
@@ -856,8 +1127,9 @@ class ApplicantEnrollmentController extends Controller
 
         $offerings = SubjectOffering::query()
             ->where('school_id', $schoolId)
-            ->where('semester_id', $semesterId)
+            ->whereIn('semester_id', $termSemesterIds)
             ->whereIn('subject_id', $subjectIds)
+            ->orderByRaw('CASE WHEN semester_id = ? THEN 0 ELSE 1 END', [$semesterId])
             ->orderByRaw("CASE WHEN status = 'open' THEN 0 WHEN status = 'draft' THEN 1 ELSE 9 END")
             ->orderBy('id')
             ->get()
@@ -870,7 +1142,7 @@ class ApplicantEnrollmentController extends Controller
             ->get();
         $sectionsByOfferingAndIdentifier = [];
         foreach ($sections as $section) {
-            $sectionsByOfferingAndIdentifier[(int) $section->subject_offering_id . '|' . (string) $section->identifier] = $section;
+            $sectionsByOfferingAndIdentifier[(int) $section->subject_offering_id.'|'.(string) $section->identifier] = $section;
         }
 
         $activeStatuses = ['selected', 'validated', 'billing_pending', 'payment_verified', 'registrar_confirmed', 'enrolled'];
@@ -912,7 +1184,7 @@ class ApplicantEnrollmentController extends Controller
                 $offering = $offerings->get($subjectId);
                 $sectionIdentifier = $this->buildSectionIdentifierForClassGroup($classGroupId);
                 $section = $offering
-                    ? ($sectionsByOfferingAndIdentifier[(int) $offering->id . '|' . $sectionIdentifier] ?? null)
+                    ? ($sectionsByOfferingAndIdentifier[(int) $offering->id.'|'.$sectionIdentifier] ?? null)
                     : null;
                 $enrolledCount = $section ? (int) ($enrollmentCountsBySectionId[(int) $section->id] ?? 0) : 0;
                 $capacity = max((int) ($classGroup->student_capacity ?? 0), 1);
@@ -930,7 +1202,7 @@ class ApplicantEnrollmentController extends Controller
                         5 => 'Fri',
                         6 => 'Sat',
                         7 => 'Sun',
-                        default => 'Day ' . $dayOfWeek,
+                        default => 'Day '.$dayOfWeek,
                     };
 
                     return [
@@ -975,7 +1247,7 @@ class ApplicantEnrollmentController extends Controller
     }
 
     /**
-     * @param array<int, array<string, mixed>> $selectedOptions
+     * @param  array<int, array<string, mixed>>  $selectedOptions
      */
     private function detectScheduleConflictMessage(array $selectedOptions): ?string
     {
@@ -993,8 +1265,8 @@ class ApplicantEnrollmentController extends Controller
                     }
                     if ($startMin < (int) $existing['end_min'] && $endMin > (int) $existing['start_min']) {
                         return 'Schedule conflict between '
-                            . $subjectCode . ' (' . ($session['day'] ?? 'Day') . ' ' . ($session['start_time'] ?? '') . '-' . ($session['end_time'] ?? '') . ', Group ' . $classGroupName . ') and '
-                            . $existing['subject_code'] . ' (' . $existing['day'] . ' ' . $existing['start_time'] . '-' . $existing['end_time'] . ', Group ' . $existing['class_group_name'] . ').';
+                            .$subjectCode.' ('.($session['day'] ?? 'Day').' '.($session['start_time'] ?? '').'-'.($session['end_time'] ?? '').', Group '.$classGroupName.') and '
+                            .$existing['subject_code'].' ('.$existing['day'].' '.$existing['start_time'].'-'.$existing['end_time'].', Group '.$existing['class_group_name'].').';
                     }
                 }
 
@@ -1016,7 +1288,7 @@ class ApplicantEnrollmentController extends Controller
 
     private function buildSectionIdentifierForClassGroup(int $classGroupId): string
     {
-        return 'CG-' . $classGroupId;
+        return 'CG-'.$classGroupId;
     }
 
     private function resolveSystemActorUserId(int $schoolId, int $fallbackUserId): int
@@ -1057,6 +1329,7 @@ class ApplicantEnrollmentController extends Controller
                 if (is_object($item) && isset($item->subject) && $item->subject instanceof Subject) {
                     return $item->subject;
                 }
+
                 return null;
             })
             ->filter()
@@ -1100,7 +1373,7 @@ class ApplicantEnrollmentController extends Controller
         return [
             'tuition_fee' => $tuitionFee,
             'subject_items' => $subjectItems,
-            'source_label' => 'Subject prices (' . count($subjectItems) . ' subjects)',
+            'source_label' => 'Subject prices ('.count($subjectItems).' subjects)',
         ];
     }
 }

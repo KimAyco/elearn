@@ -12,6 +12,7 @@ class ClassSession extends Model
 
     protected $fillable = [
         'school_id',
+        'semester_id',
         'class_group_id',
         'subject_id',
         'session_type',
@@ -30,6 +31,27 @@ class ClassSession extends Model
             'duration_minutes' => 'integer',
             'day_of_week' => 'integer',
         ];
+    }
+
+    protected static function booted(): void
+    {
+        static::saved(function (ClassSession $session): void {
+            if (! $session->wasChanged('teacher_user_id')) {
+                return;
+            }
+
+            static::query()
+                ->where('school_id', $session->school_id)
+                ->where('class_group_id', $session->class_group_id)
+                ->where('subject_id', $session->subject_id)
+                ->whereKeyNot($session->id)
+                ->update(['teacher_user_id' => $session->teacher_user_id]);
+        });
+    }
+
+    public function semester(): BelongsTo
+    {
+        return $this->belongsTo(Semester::class);
     }
 
     public function classGroup(): BelongsTo
@@ -52,4 +74,3 @@ class ClassSession extends Model
         return $this->belongsTo(ClassGenerationRun::class, 'generation_run_id');
     }
 }
-

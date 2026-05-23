@@ -3,24 +3,12 @@
 @section('title', 'Teacher Weekly Schedule - Admin')
 
 @section('content')
-<div class="app-shell">
-    @include('tenant.partials.sidebar', ['active' => 'admin'])
+@include('tenant.partials.tenant-mock-ui')
+<div class="app-shell tenant-ui-mock">
+    @include('tenant.partials.sidebar', ['active' => 'admin', 'sidebarClass' => 'sidebar--edu-mock'])
 
     <div class="main-content">
-        <header class="topbar">
-            <div style="display:flex; align-items:center; gap:12px;">
-                <button class="hamburger" aria-label="Toggle menu">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-                </button>
-                <span class="topbar-title">Teacher Weekly Schedule</span>
-            </div>
-            <div class="topbar-right">
-                <div class="topbar-user">
-                    <div class="avatar">{{ strtoupper(substr(auth()->user()->full_name ?? 'U', 0, 1)) }}</div>
-                    <span>{{ auth()->user()->full_name ?? 'User' }}</span>
-                </div>
-            </div>
-        </header>
+        @include('tenant.partials.mock-topbar')
 
         <main class="page-body teacher-schedule-page">
             <div class="page-header">
@@ -32,7 +20,7 @@
                     <span>Teacher Schedule</span>
                 </div>
                 <h1>Teacher Weekly Schedule</h1>
-                <p>View teaching load by teacher for {{ $currentTermLabel ?? 'current semester' }}.</p>
+                <p>View teaching load by teacher (all scheduled sessions).</p>
             </div>
 
             <div class="card">
@@ -146,7 +134,7 @@
                                             <td>{{ [1=>'Mon',2=>'Tue',3=>'Wed',4=>'Thu',5=>'Fri',6=>'Sat',7=>'Sun'][(int) $session->day_of_week] ?? $session->day_of_week }}</td>
                                             <td>{{ substr((string) $session->start_time, 0, 5) }} - {{ substr((string) $session->end_time, 0, 5) }}</td>
                                             <td>{{ $session->classGroup->name ?? 'N/A' }}</td>
-                                            <td>{{ $session->classGroup->program->code ?? '' }} {{ $session->classGroup->semester->term_code ?? '' }}</td>
+                                            <td>{{ $session->classGroup->program->code ?? '' }} {{ $session->classGroup->semester?->term_code ?? $session->semester?->term_code ?? '' }}</td>
                                             <td>
                                                 <span class="badge blue">{{ $session->subject->code ?? 'N/A' }}</span>
                                                 {{ $session->subject->title ?? '' }}
